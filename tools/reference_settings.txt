@@ -1,0 +1,16 @@
+A in=0 rms=0 peak=0
+B in=0 rms=0 peak=1 knee=0
+C in=0 rms=0 peak=1 knee=50
+D in=0 rms=0 peak=1 knee=100
+E in=0 rms=1 color=50 peak=0
+F in=0 rms=1 color=50 headroom=-18 peak=0
+G in=0 rms=1 color=50 headroom=18 peak=0
+H in=0 rms=1 color=100 peak=0
+K in=0 rms=1 color=0 peak=0
+J in=0 rms=0 peak=1 knee=0 peakf=1 peaklo=200 peakhi=2000
+L in=0 rms=1 color=50 rmsf=1 rmslo=200 rmshi=2000 peak=0
+I in=0
+M in=0 rms=0 peak=1 knee=15
+N in=0 rms=0 peak=1 knee=25
+P in=0 rms=1 color=25 peak=0
+Q in=0 rms=0 peak=1 knee=50 ceil=-9

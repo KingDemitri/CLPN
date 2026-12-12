@@ -1,0 +1,4 @@
+build/
+*.wav
+*.npy
+__pycache__/
