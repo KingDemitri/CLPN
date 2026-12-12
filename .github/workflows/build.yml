@@ -1,0 +1,96 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libfreetype-dev libfontconfig1-dev libasound2-dev libgl1-mesa-dev xvfb openbox
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCLPN_BUILD_TESTS=ON
+      - name: Build tests and VST3
+        run: cmake --build build --target CLPNTests CLPN_VST3 -j4
+      - name: Engine compiles under the strict warning set
+        run: g++ -std=c++17 -O2 -Wall -Wextra -Wshadow -Wfloat-equal -Wswitch-enum -Werror -Wno-unused-result -o build/render tools/render.cpp
+      - name: Run headless tests
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" build/CLPNTests_artefacts/Release/CLPNTests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CLPN-Linux-VST3
+          path: build/CLPN_artefacts/Release/VST3/CLPN.vst3
+
+  linux-pluginval:
+    needs: linux-test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 42, 9001]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CLPN-Linux-VST3
+          path: CLPN.vst3
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox libfreetype6 libfontconfig1
+      - name: "pluginval (seed ${{ matrix.seed }})"
+        run: |
+          curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pv.zip
+          chmod +x pluginval CLPN.vst3/Contents/x86_64-linux/*.so || true
+          xvfb-run -a -s "-screen 0 1280x1024x24" bash -c "openbox & sleep 1; ./pluginval --strictness-level 10 --random-seed ${{ matrix.seed }} --validate-in-process --timeout-ms 600000 CLPN.vst3"
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -A x64
+      - name: Build VST3
+        run: cmake --build build --config Release --target CLPN_VST3 -- /m
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CLPN-Windows-VST3
+          path: build/CLPN_artefacts/Release/VST3/CLPN.vst3
+      - name: pluginval (seeds 1, 42, 9001)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pv.zip
+          Expand-Archive pv.zip -DestinationPath pv
+          foreach ($seed in 1, 42, 9001) {
+            Write-Host "== seed $seed"
+            $p = Start-Process -FilePath pv\pluginval.exe -NoNewWindow -Wait -PassThru -ArgumentList @(
+              "--strictness-level", "10", "--random-seed", "$seed", "--validate-in-process", "--timeout-ms", "600000",
+              "--output-dir", "pvlogs", "build\CLPN_artefacts\Release\VST3\CLPN.vst3")
+            if ($p.ExitCode -ne 0) { Get-ChildItem pvlogs | ForEach-Object { Get-Content $_.FullName }; exit 1 }
+          }
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - name: Build VST3 and AU
+        run: cmake --build build --config Release --target CLPN_VST3 CLPN_AU -- -quiet
+      - name: Ad-hoc sign
+        run: |
+          codesign --force --deep -s - build/CLPN_artefacts/Release/VST3/CLPN.vst3
+          codesign --force --deep -s - build/CLPN_artefacts/Release/AU/CLPN.component
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CLPN-macOS-VST3-AU
+          path: |
+            build/CLPN_artefacts/Release/VST3/CLPN.vst3
+            build/CLPN_artefacts/Release/AU/CLPN.component

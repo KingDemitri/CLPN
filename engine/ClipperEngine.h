@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
+#include <array>
 
 namespace clpn {
 
@@ -26,6 +27,7 @@ struct Params
     bool   audition = false;
     double mix = 1.0;                // 0 dry .. 1 wet
     double outputDb = 0.0;           // -24..24
+    bool   bypass = false;           // crossfades to the latency-aligned dry signal
 };
 
 inline double dbToGain (double db) { return std::pow (10.0, db / 20.0); }
@@ -129,19 +131,31 @@ inline double peakCurve (double u, const KneeMap& m)
     return sg * ((1.0 - m.w) * hard + m.w * soft) + m.ew * even;
 }
 
+struct ChannelStats
+{
+    double grRmsDb = 0;      // largest RMS-stage reduction this block (dB, >= 0)
+    double grPeakDb = 0;     // largest Peak-stage reduction this block (dB, >= 0)
+    double preRms = 0;       // max |x| into the RMS stage
+    double prePeak = 0;      // max |x| into the Peak stage
+    double post = 0;         // max |x| out of the Peak stage
+};
+
 class ClipperEngine
 {
 public:
     static constexpr int OS = 4;
+    static constexpr int kLatency = 6; // samples; group delay of the oversampling round trip
 
     void prepare (double sampleRate, int maxBlock, int channels)
     {
         fs = sampleRate; fsOS = fs * OS; numCh = channels;
         ch.assign ((size_t) channels, Channel{});
         for (auto& c : ch) c.rms.prepare (fsOS);
+        stats.assign ((size_t) channels, ChannelStats{});
         const double t = 0.02 * fs;
-        for (Smooth* s : { &sIn, &sR, &sColor, &sCeil, &sKnee, &sMix, &sOut, &sRmsAmt, &sPeakAmt }) s->setTime (t);
+        for (Smooth* sm : { &sIn, &sR, &sColor, &sCeil, &sKnee, &sMix, &sOut, &sRmsAmt, &sPeakAmt, &sActive }) sm->setTime (t);
         (void) maxBlock;
+        setParams (p);
         reset();
     }
 
@@ -152,16 +166,12 @@ public:
         sColor.snap (p.color);
         sCeil.snap (dbToGain (p.ceilingDb));
         sKnee.snap (p.knee);
-        sMix.snap (p.mix);
-        sOut.snap (dbToGain (p.outputDb));
+        sMix.snap (p.bypass ? 0.0 : p.mix);
+        sOut.snap (p.bypass ? 1.0 : dbToGain (p.outputDb));
         sRmsAmt.snap (p.rmsOn ? 1 : 0);
         sPeakAmt.snap (p.peakOn ? 1 : 0);
-        for (auto& c : ch)
-        {
-            c.os.reset(); c.rmsBand.reset(); c.peakBand.reset(); c.rms.reset (p.color * sR.v);
-            c.safetyGain = 1;
-        }
-        grRms = grPeak = 0;
+        sActive.snap ((p.rmsOn || p.peakOn) ? 1 : 0);
+        for (auto& c : ch) resetChannel (c);
     }
 
     void setParams (const Params& np)
@@ -178,71 +188,95 @@ public:
     void process (double* const* io, int numSamples)
     {
         const double tIn = dbToGain (p.inputDb), tR = dbToGain (-10.0 + p.headroomDb), tCeil = dbToGain (p.ceilingDb);
-        const double tOut = dbToGain (p.outputDb);
+        const double tOut = p.bypass ? 1.0 : dbToGain (p.outputDb);
+        const double tMix = p.bypass ? 0.0 : p.mix;
+        const double tActive = (p.rmsOn || p.peakOn) ? 1.0 : 0.0;
         const double safetyRel = std::exp (-1.0 / (0.010 * fs));
-        double maxGrRms = 0, maxGrPeak = 0;
+        const bool peakBandLimited = p.peakFiltersOn && (p.peakLowHz > 0 || p.peakHighHz > 0);
+        for (auto& st : stats) st = ChannelStats{};
 
         for (int i = 0; i < numSamples; ++i)
         {
             const double gIn = sIn.next (tIn), R = sR.next (tR), color = sColor.next (p.color);
-            const double ceil = sCeil.next (tCeil), knee = sKnee.next (p.knee), mix = sMix.next (p.mix);
-            const double gOut = sOut.next (tOut);
+            const double ceil = sCeil.next (tCeil), knee = sKnee.next (p.knee), mix = sMix.next (tMix);
+            const double gOut = sOut.next (tOut), active = sActive.next (tActive);
             const double rmsAmt = sRmsAmt.next (p.rmsOn ? 1 : 0), peakAmt = sPeakAmt.next (p.peakOn ? 1 : 0);
             const KneeMap km = mapKnee (knee);
-            const bool hardSafety = p.peakOn && ! p.audition && ! (p.peakFiltersOn && (p.peakLowHz > 0 || p.peakHighHz > 0));
+            const bool safety = p.peakOn && ! p.audition && ! peakBandLimited;
+            const bool wetNeeded = active > 1e-6;
 
             for (int c = 0; c < numCh; ++c)
             {
                 Channel& C = ch[(size_t) c];
-                const double dry = io[c][i];
-                double v = dry * gIn;
-                if (! (std::fabs (v) < 1e6)) v = 0; // NaN / inf guard
+                ChannelStats& st = stats[(size_t) c];
+                double in = io[c][i];
+                if (! (std::fabs (in) < 1e6)) in = 0; // NaN / inf guard
 
-                double buf[OS];
-                C.os.up (v, buf);
-                for (int k = 0; k < OS; ++k)
-                {
-                    double x = buf[k];
-                    // RMS stage (subtractive band)
-                    {
-                        const double b = C.rmsBand.band (x);
-                        const double y = C.rms.process (b, R, color);
-                        x = x + rmsAmt * (y - b);
-                        maxGrRms = std::max (maxGrRms, 1.0 - C.rms.lastGain * rmsAmt - (1.0 - rmsAmt));
-                    }
-                    // Peak stage (subtractive band)
-                    {
-                        const double b = C.peakBand.band (x);
-                        const double y = ceil * peakCurve (b / ceil, km);
-                        const double removed = b - y;
-                        if (p.audition) x = removed * peakAmt;
-                        else x = x - peakAmt * removed;
-                        maxGrPeak = std::max (maxGrPeak, std::fabs (removed) * peakAmt / std::max (1e-9, std::fabs (b)));
-                    }
-                    buf[k] = x;
-                }
-                double wet = C.os.down (buf);
+                // Dry path: pure delay matching the oversampled path.
+                C.delay[(size_t) C.dpos] = in;
+                C.dpos = (C.dpos + 1) % (kLatency + 1);
+                const double dry = C.delay[(size_t) C.dpos];
 
-                // Hard knee: keep the reconstructed output under the ceiling.
-                if (hardSafety)
+                double wet = dry;
+                if (wetNeeded || ! C.idle)
                 {
-                    const double lim = ceil * peakAmt + 1e9 * (1.0 - peakAmt);
-                    const double need = std::fabs (wet) > lim ? lim / std::fabs (wet) : 1.0;
-                    C.safetyGain = std::min (need, 1.0 - (1.0 - C.safetyGain) * safetyRel);
-                    wet *= C.safetyGain;
+                    double buf[OS];
+                    C.os.up (in * gIn, buf);
+                    for (int k = 0; k < OS; ++k)
+                    {
+                        double x = buf[k];
+                        st.preRms = std::max (st.preRms, std::fabs (x));
+                        {   // RMS stage (subtractive band)
+                            const double b = C.rmsBand.band (x);
+                            const double y = C.rms.process (b, R, color);
+                            x += rmsAmt * (y - b);
+                            const double gr = rmsAmt * -20.0 * std::log10 (std::max (1e-9, C.rms.lastGain));
+                            st.grRmsDb = std::max (st.grRmsDb, gr);
+                        }
+                        st.prePeak = std::max (st.prePeak, std::fabs (x));
+                        {   // Peak stage (subtractive band)
+                            const double b = C.peakBand.band (x);
+                            const double y = ceil * peakCurve (b / ceil, km);
+                            const double removed = b - y;
+                            if (p.audition) x = removed * peakAmt;
+                            else x -= peakAmt * removed;
+                            if (std::fabs (b) > 1e-9 && std::fabs (y) < std::fabs (b))
+                                st.grPeakDb = std::max (st.grPeakDb, peakAmt * 20.0 * std::log10 (std::fabs (b) / std::max (1e-9, std::fabs (y))));
+                        }
+                        buf[k] = x;
+                    }
+                    double w = C.os.down (buf);
+                    // Audition can be far louder than the music (everything over the ceiling): protect ears at 0 dBFS.
+                    if (p.audition) { const double w2 = w * w; w = w / std::sqrt (std::sqrt (1.0 + w2 * w2)); }
+
+                    // Keep the reconstructed output under the ceiling (measured on the original).
+                    if (safety)
+                    {
+                        const double lim = ceil;
+                        const double need = std::fabs (w) > lim ? lim / std::fabs (w) : 1.0;
+                        C.safetyGain = std::min (need, 1.0 - (1.0 - C.safetyGain) * safetyRel);
+                        w *= 1.0 - peakAmt * (1.0 - C.safetyGain);
+                    }
+                    else C.safetyGain = 1.0 - (1.0 - C.safetyGain) * safetyRel;
+
+                    st.post = std::max (st.post, std::fabs (w));
+                    // Fully off: hand over to the (aligned) dry signal so nothing is coloured.
+                    wet = dry * gIn + active * (w - dry * gIn);
+                    C.idle = ! wetNeeded;
+                    if (C.idle) { C.os.reset(); C.rmsBand.reset(); C.peakBand.reset(); C.rms.reset (color * R); C.safetyGain = 1; }
                 }
-                else C.safetyGain = 1.0 - (1.0 - C.safetyGain) * safetyRel;
+                else wet = dry * gIn;
 
                 double out = (dry + mix * (wet - dry)) * gOut;
                 if (! std::isfinite (out)) { out = 0; resetChannel (C); }
                 io[c][i] = out;
             }
         }
-        grRms = maxGrRms; grPeak = maxGrPeak;
     }
 
     Params p;
-    double grRms = 0, grPeak = 0; // last block max gain reduction (linear fraction)
+    std::vector<ChannelStats> stats;
+    double sampleRate() const { return fs; }
 
 private:
     struct Channel
@@ -251,13 +285,20 @@ private:
         BandSplit rmsBand, peakBand;
         RmsStage rms;
         double safetyGain = 1;
+        std::array<double, kLatency + 1> delay {};
+        int dpos = 0;
+        bool idle = false;
     };
-    void resetChannel (Channel& C) { C.os.reset(); C.rmsBand.reset(); C.peakBand.reset(); C.rms.reset (0); C.safetyGain = 1; }
+    void resetChannel (Channel& C)
+    {
+        C.os.reset(); C.rmsBand.reset(); C.peakBand.reset(); C.rms.reset (p.color * dbToGain (-10.0 + p.headroomDb));
+        C.safetyGain = 1; C.delay.fill (0); C.dpos = 0; C.idle = false;
+    }
 
     std::vector<Channel> ch;
     double fs = 48000, fsOS = 192000;
     int numCh = 2;
-    Smooth sIn, sR, sColor, sCeil, sKnee, sMix, sOut, sRmsAmt, sPeakAmt;
+    Smooth sIn, sR, sColor, sCeil, sKnee, sMix, sOut, sRmsAmt, sPeakAmt, sActive;
 };
 
 } // namespace clpn
