@@ -169,6 +169,49 @@ static void testState()
     CHECK (std::abs (e.apvts.getRawParameterValue ("ceiling")->load() + 9.0f) < 0.01f, "slot B lost its ceiling");
 }
 
+static void testPresetFiles()
+{
+    section ("preset export / import through real files, and drag-and-drop onto the editor");
+    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("clpn_preset_test");
+    tmp.deleteRecursively(); tmp.createDirectory();
+    auto userDir = clpn::GlobalSettings::presetFolder();
+    const auto before = userDir.findChildFiles (juce::File::findFiles, false, "*.clpnpreset");
+
+    ClpnProcessor a;
+    setParam (a, "knee", 42.0f); setParam (a, "ceiling", -4.5f); setParam (a, "color", 77.0f);
+    auto exported = tmp.getChildFile ("Zz Test Export");            // no extension: exporter adds it
+    CHECK (a.exportPreset (exported), "export failed");
+    auto file = exported.withFileExtension (".clpnpreset");
+    CHECK (file.existsAsFile(), "export did not add the .clpnpreset extension");
+
+    auto upper = tmp.getChildFile ("Zz Upper.CLPNPRESET"); file.copyFileTo (upper);
+    auto txt = tmp.getChildFile ("notes.txt"); txt.replaceWithText ("hello");
+    auto bad = tmp.getChildFile ("Zz Broken.clpnpreset"); bad.replaceWithText ("<NOTCLPN/>");
+
+    ClpnProcessor b;
+    juce::StringArray rejected;
+    const int n = b.importPresets ({ file, upper, txt, bad }, &rejected);
+    CHECK (n == 2, "imported " + juce::String (n) + " instead of 2");
+    CHECK (rejected.contains ("notes.txt") && rejected.contains ("Zz Broken.clpnpreset"), "wrong files rejected: " + rejected.joinIntoString (", "));
+    CHECK (std::abs (b.apvts.getRawParameterValue ("knee")->load() - 42.0f) < 0.01f, "imported knee");
+    CHECK (std::abs (b.apvts.getRawParameterValue ("ceiling")->load() + 4.5f) < 0.01f, "imported ceiling");
+    CHECK (userDir.getChildFile ("Zz Test Export.clpnpreset").existsAsFile(), "import did not copy into the user folder");
+
+    ClpnProcessor c; c.importPresets ({ file });
+    CHECK (userDir.getChildFile ("Zz Test Export 2.clpnpreset").existsAsFile(), "name clash did not get a new name");
+
+    ClpnProcessor d; d.prepareToPlay (48000, 256);
+    std::unique_ptr<ClpnEditor> ed (dynamic_cast<ClpnEditor*> (d.createEditor()));
+    auto& content = ed->getContent();
+    CHECK (content.isInterestedInFileDrag ({ file.getFullPathName(), txt.getFullPathName() }), "editor ignores dragged presets");
+    CHECK (! content.isInterestedInFileDrag ({ txt.getFullPathName() }), "editor accepts a .txt drag");
+    content.filesDropped ({ file.getFullPathName() }, 10, 10);
+    CHECK (std::abs (d.apvts.getRawParameterValue ("color")->load() - 77.0f) < 0.01f, "dropped preset did not load");
+
+    for (auto& f : userDir.findChildFiles (juce::File::findFiles, false, "Zz *.clpnpreset")) if (! before.contains (f)) f.deleteFile();
+    tmp.deleteRecursively();
+}
+
 static void testInstantDestroy()
 {
     section ("instant create/load/destroy (deferred calls into dead instances)");
@@ -387,12 +430,14 @@ int main (int, char**)
             XInternAtom (keep, a, False);
 #endif
     juce::ScopedJuceInitialiser_GUI gui;
+    clpn::ui::Content::fileDialogsEnabled = false; // the click storm must never open OS dialogs
     const bool quick = juce::SystemStats::getEnvironmentVariable ("CLPN_QUICK", "0") == "1";
 
     testHelpCoverage();
     testLoudness();
     testNull();
     testState();
+    testPresetFiles();
     testInstantDestroy();
     testGainMatch();
     testPresets (quick);

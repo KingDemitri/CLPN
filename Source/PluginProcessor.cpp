@@ -199,6 +199,46 @@ bool ClpnProcessor::loadUserPreset (const juce::File& f)
     return true;
 }
 
+bool ClpnProcessor::isPresetFile (const juce::File& f)
+{
+    if (! f.existsAsFile() || ! f.hasFileExtension ("clpnpreset") || f.getSize() > 1024 * 1024) return false;
+    auto xml = juce::XmlDocument::parse (f);
+    return xml != nullptr && xml->hasTagName ("SLOT");
+}
+
+bool ClpnProcessor::exportPreset (const juce::File& destIn)
+{
+    auto dest = destIn.hasFileExtension ("clpnpreset") ? destIn : destIn.withFileExtension (kPresetExt);
+    auto t = snapshotParams();
+    t.setProperty ("name", dest.getFileNameWithoutExtension(), nullptr);
+    t.setProperty ("plugin", "CLPN", nullptr);
+    auto xml = t.createXml();
+    return xml != nullptr && xml->writeTo (dest);
+}
+
+int ClpnProcessor::importPresets (const juce::Array<juce::File>& files, juce::StringArray* rejected)
+{
+    auto dir = GlobalSettings::presetFolder();
+    dir.createDirectory();
+    int count = 0;
+    juce::File last;
+    for (auto& f : files)
+    {
+        if (! isPresetFile (f)) { if (rejected != nullptr) rejected->add (f.getFileName()); continue; }
+        auto base = f.getFileNameWithoutExtension().removeCharacters ("/\\&:*?\"<>|").trim();
+        if (base.isEmpty()) base = "Imported";
+        auto dest = dir.getChildFile (base + kPresetExt);
+        if (dest != f)
+        {
+            for (int n = 2; dest.exists(); ++n) dest = dir.getChildFile (base + " " + juce::String (n) + kPresetExt);
+            if (! f.copyFileTo (dest)) { if (rejected != nullptr) rejected->add (f.getFileName()); continue; }
+        }
+        last = dest; ++count;
+    }
+    if (count > 0) loadUserPreset (last);
+    return count;
+}
+
 void ClpnProcessor::switchSlot (int slot)
 {
     if (! juce::isPositiveAndBelow (slot, 4)) return;

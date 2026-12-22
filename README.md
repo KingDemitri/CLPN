@@ -15,7 +15,7 @@ and fitting the engine to those renders. No code or assets from the reference we
 | Output | Dry/Wet, Output (-24 to +24 dB) |
 
 Also included: Gain Match (Input / Target / Reset) with a gain difference meter, A/B/C/D slots,
-input and output meters (Peak / True Peak, RMS / LUFS M-S-I), pre-fader metering, factory and user presets,
+input and output meters (Peak / True Peak, RMS / LUFS M-S-I), pre-fader metering, factory and user presets with import/export (or drop .clpnpreset files on the window),
 and a **?** button that shows a plain-words tip for every control. Click the CLPN logo for settings.
 Double-click a knob to type a value; Alt-click (or Cmd-click) resets it.
 

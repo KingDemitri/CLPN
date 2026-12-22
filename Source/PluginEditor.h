@@ -110,7 +110,7 @@ private:
 };
 
 // Everything is laid out at a fixed design size and scaled by the editor.
-class Content : public juce::Component, private juce::Timer
+class Content : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
     static constexpr int W = 1300, H = 540;
@@ -119,6 +119,15 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void setHelp (bool on);
+    // FileDragAndDropTarget: drop .clpnpreset files anywhere on the window to import them
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override { dragHover = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override { dragHover = false; repaint(); }
+    void filesDropped (const juce::StringArray& files, int, int) override;
+    void paintOverChildren (juce::Graphics&) override;
+    void importFiles (const juce::Array<juce::File>& files);
+    void flash (const juce::String& msg);
+    static inline bool fileDialogsEnabled = true; // tests switch OS dialogs off
     std::function<void()> onSizeRequest; // reset-size from the settings menu
     // for tests
     juce::Component* findByParam (const juce::String& id);
@@ -133,6 +142,10 @@ private:
     void handlePreset (int result);
     void stepPreset (int delta);
     void askSavePreset();
+    void chooseImport();
+    void chooseExport();
+    void importChosen (const juce::FileChooser&);
+    void exportChosen (const juce::FileChooser&);
     void applyOptions();
     void refreshUserPresets();
 
@@ -151,6 +164,10 @@ private:
     std::unique_ptr<juce::TooltipWindow> tips;
     juce::Array<juce::File> userPresets;
     std::unique_ptr<juce::AlertWindow> saveDialog;
+    std::unique_ptr<juce::FileChooser> chooser;
+    bool dragHover = false;
+    juce::String flashText;
+    juce::uint32 flashUntil = 0;
     int presetIndexForStep = 0;
     juce::Rectangle<int> secInput, secRms, secPeak, secOutput;
 };

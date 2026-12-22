@@ -115,7 +115,7 @@ inline const char* helpFor (const juce::String& id)
     if (id == "gainDiff") return "Gain difference: how much louder (up) or quieter (down) the output is than the input, measured on short-term loudness.";
     if (id == "abcd") return "A/B/C/D: four memory slots. Click a letter to switch; your current settings stay in the slot you left.";
     if (id == "help") return "Help: hover over anything to see what it does. Click again to turn the tips off.";
-    if (id == "preset") return "Presets: click for the factory and user presets, sorted by style. Arrows step through them.";
+    if (id == "preset") return "Presets: click for the factory and user presets, sorted by style. Arrows step through them. The menu also saves, imports and exports presets (.clpnpreset files you can share), and you can drop preset files onto the window to import them.";
     if (id == "logo") return "Settings: meters, default window size, tooltips and the Gain Match target.";
     if (id == "prefader") return "Pre-Fader Metering: the output meter shows the level before Output Gain.";
     if (id == "waveform") return "Waveform: blue is the output, orange is what the Peak stage cut off, dark blue on top is what the RMS stage took away.";

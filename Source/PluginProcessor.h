@@ -43,6 +43,12 @@ public:
     void loadFactoryPreset (int index);
     bool saveUserPreset (const juce::String& name);
     bool loadUserPreset (const juce::File& f);
+    // Export the current settings to any file; import copies preset files into the user folder
+    // (renaming on a clash) and loads the last good one. Returns how many were imported.
+    bool exportPreset (const juce::File& dest);
+    int importPresets (const juce::Array<juce::File>& files, juce::StringArray* rejected = nullptr);
+    static bool isPresetFile (const juce::File& f);
+    static constexpr const char* kPresetExt = ".clpnpreset";
     juce::String getPresetName() const { const juce::ScopedLock sl (stateLock); return presetName; }
 
     // --- A/B/C/D

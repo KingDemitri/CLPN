@@ -500,7 +500,8 @@ void Content::timerCallback()
     inStrip.tick(); outStrip.tick(); grRms.tick(); grPeak.tick(); wave.tick(); gainDiff.tick();
     const int active = proc.getActiveSlot();
     for (int i = 0; i < 4; ++i) slotBtn[(size_t) i].setToggleState (i == active, juce::dontSendNotification);
-    const auto pn = proc.getPresetName();
+    const bool flashing = flashText.isNotEmpty() && juce::Time::getMillisecondCounter() < flashUntil;
+    const auto pn = flashing ? flashText : proc.getPresetName();
     if (presetName.getButtonText() != pn) presetName.setButtonText (pn);
     auto on = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load() > 0.5f; };
     const bool rf = on ("rmsFilters"), pf = on ("peakFilters"), ro = on ("rmsOn"), po = on ("peakOn");
@@ -605,6 +606,9 @@ void Content::showPresetMenu()
     m.addSubMenu ("User", user);
     m.addSeparator();
     m.addItem (3001, "Save preset...");
+    m.addItem (3002, "Import presets...");
+    m.addItem (3003, "Export current preset...");
+    m.addItem (3004, "Show presets folder");
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetName),
                      [sp = juce::Component::SafePointer<Content> (this)] (int r) { if (sp != nullptr) sp->handlePreset (r); });
 }
@@ -614,6 +618,76 @@ void Content::handlePreset (int r)
     if (r >= 1000 && r < 2000) { proc.loadFactoryPreset (r - 1000); presetIndexForStep = r - 1000; }
     else if (r >= 2000 && r < 3000 && r - 2000 < userPresets.size()) { proc.loadUserPreset (userPresets[r - 2000]); presetIndexForStep = (int) factoryPresets().size() + r - 2000; }
     else if (r == 3001) askSavePreset();
+    else if (r == 3002) chooseImport();
+    else if (r == 3003) chooseExport();
+    else if (r == 3004 && fileDialogsEnabled) { auto d = GlobalSettings::presetFolder(); d.createDirectory(); d.revealToUser(); }
+}
+
+void Content::chooseImport()
+{
+    if (! fileDialogsEnabled) return;
+    chooser = std::make_unique<juce::FileChooser> ("Import CLPN presets", juce::File::getSpecialLocation (juce::File::userDesktopDirectory), "*.clpnpreset");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                          [sp = juce::Component::SafePointer<Content> (this)] (const juce::FileChooser& fc) { if (sp != nullptr) sp->importChosen (fc); });
+}
+
+void Content::importChosen (const juce::FileChooser& fc) { importFiles (fc.getResults()); }
+
+void Content::chooseExport()
+{
+    if (! fileDialogsEnabled) return;
+    auto start = juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile (proc.getPresetName() + ".clpnpreset");
+    chooser = std::make_unique<juce::FileChooser> ("Export CLPN preset", start, "*.clpnpreset");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [sp = juce::Component::SafePointer<Content> (this)] (const juce::FileChooser& fc) { if (sp != nullptr) sp->exportChosen (fc); });
+}
+
+void Content::exportChosen (const juce::FileChooser& fc)
+{
+    const auto f = fc.getResult();
+    if (f == juce::File()) return;
+    flash (proc.exportPreset (f) ? "Exported " + f.withFileExtension (".clpnpreset").getFileName() : juce::String ("Could not write ") + f.getFileName());
+}
+
+void Content::importFiles (const juce::Array<juce::File>& files)
+{
+    if (files.isEmpty()) return;
+    juce::StringArray rejected;
+    const int n = proc.importPresets (files, &rejected);
+    refreshUserPresets();
+    juce::String msg;
+    if (n > 0) msg = n == 1 ? "Imported " + proc.getPresetName() : "Imported " + juce::String (n) + " presets";
+    if (rejected.size() > 0) msg += (msg.isEmpty() ? "" : " - ") + juce::String ("not a CLPN preset: ") + rejected.joinIntoString (", ");
+    flash (msg);
+}
+
+bool Content::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files) if (juce::File (f).hasFileExtension ("clpnpreset")) return true;
+    return false;
+}
+
+void Content::filesDropped (const juce::StringArray& files, int, int)
+{
+    dragHover = false; repaint();
+    juce::Array<juce::File> fs;
+    for (auto& f : files) fs.add (juce::File (f));
+    importFiles (fs);
+}
+
+void Content::paintOverChildren (juce::Graphics& g)
+{
+    if (! dragHover) return;
+    g.setColour (Col::teal.withAlpha (0.18f)); g.fillRect (getLocalBounds());
+    g.setColour (Col::teal); g.drawRect (getLocalBounds(), 4);
+    g.setFont (juce::Font (juce::FontOptions (28.0f, juce::Font::bold)));
+    g.drawText ("Drop to import presets", getLocalBounds(), juce::Justification::centred);
+}
+
+void Content::flash (const juce::String& msg)
+{
+    flashText = msg;
+    flashUntil = juce::Time::getMillisecondCounter() + 3000;
 }
 
 void Content::stepPreset (int delta)
